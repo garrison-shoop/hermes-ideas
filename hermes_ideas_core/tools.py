@@ -6,10 +6,12 @@ from typing import Any, Callable
 from . import kanban, rules, store
 
 
+_ctx = None
+
+
 def profile_name() -> str:
     try:
-        from hermes_cli.profiles import get_active_profile_name
-        return get_active_profile_name() or "default"
+        return (_ctx.profile_name if _ctx is not None else "") or "default"
     except Exception:
         return "default"
 
@@ -140,6 +142,8 @@ TOOLS: dict[str, tuple[Callable, str, dict, list[str]]] = {
 
 
 def register(ctx) -> None:
+    global _ctx
+    _ctx = ctx
     for name, (handler, description, props, required) in TOOLS.items():
         params: dict = {"type": "object", "properties": props}
         if required:
