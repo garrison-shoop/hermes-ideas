@@ -14,9 +14,14 @@ right-sized work owned by the right profiles. The user decides what becomes work
 
 ## Capturing (any profile)
 
-When the user floats an idea, a "someday", a "we should", or says "idea:" / "jot this down":
-call `ideas_capture` with their words verbatim and reply in one line. Don't ask questions,
-don't shape it yet. Capture must feel instant.
+Capture any idea the user floats, however it's phrased. No keyword is needed. Examples:
+"I have an idea, let me bounce this off you", "I'm thinking about doing X", "what do you think
+about X?", "we should…", "someday…", "jot this down", "idea: …".
+
+Call `ideas_capture` with their words verbatim and say so in one line ("Saved to ideas."),
+then carry on with the conversation they wanted: discussing it is fine, and anything useful
+you learn goes in later as notes. When you can't tell whether it's an idea worth keeping or
+just a passing question, ask once: "Want me to add this to your ideas backlog?"
 
 ## Grooming: spark → exploring
 

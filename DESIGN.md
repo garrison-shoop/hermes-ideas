@@ -77,3 +77,22 @@ spark ─► exploring ─► shaped ─[human: promote]─► promoted ─► d
 Assignees that are not Hermes profiles (e.g. `claude`, `codex`) are declared in `RULES.md`.
 The kanban dispatcher skips non-profile assignees, so external agents claim those tasks
 themselves. Access for them is a separate, scoped concern (not v1).
+
+## Talking to Hermes (0.2)
+
+0.1 imported Hermes's private modules (`hermes_cli.kanban_db`, `hermes_cli.profiles`,
+`hermes_constants`) to create tasks, read status and list profiles. Those can change in any
+release, and the plugin catalog rejects them. 0.2 shells out to the CLI instead:
+
+| Need | Command |
+|---|---|
+| Profiles | `hermes kanban assignees --json` (names), `hermes profile describe <name>` (routing text) |
+| Create a task | `hermes kanban create <title> --body-file - --assignee … --parent … --idempotency-key idea:<id>:<n> --created-by hermes-ideas --json` |
+| Repo work | adds `--workspace worktree:<repo> --branch ideas/<id>-<n>` |
+| Status / outcome | `hermes kanban list --archived --json` (one call for all tasks) |
+
+The Hermes root (where the shared backlog lives) is derived from `HERMES_HOME`: a profile runs
+with `<root>/profiles/<name>`, so the root is two levels up when it holds `config.yaml`,
+`.env` or `state.db`. The CLI is found on PATH, else run as Hermes's console-script entry
+point from the current interpreter.
+

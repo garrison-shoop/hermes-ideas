@@ -95,5 +95,25 @@ class CoreTest(unittest.TestCase):
         self.assertTrue(s["allow_chat_promote"])
 
 
+class HermesRootTest(unittest.TestCase):
+    def test_root_from_profile_home(self):
+        from hermes_ideas_core import store
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "hh"; prof = root / "profiles" / "home"
+            prof.mkdir(parents=True); (root / "config.yaml").write_text("")
+            old = os.environ.get("HERMES_HOME")
+            try:
+                os.environ["HERMES_HOME"] = str(prof)
+                self.assertEqual(store.hermes_root(), root)
+                os.environ["HERMES_HOME"] = str(root)
+                self.assertEqual(store.hermes_root(), root)
+                (root / "config.yaml").unlink()  # not a real Hermes home: don't climb out
+                os.environ["HERMES_HOME"] = str(prof)
+                self.assertEqual(store.hermes_root(), prof)
+            finally:
+                if old is None: os.environ.pop("HERMES_HOME", None)
+                else: os.environ["HERMES_HOME"] = old
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -101,8 +101,9 @@ ID = {"id": {"type": "string", "description": "Idea id (or a unique fragment of 
 TOOLS: dict[str, tuple[Callable, str, dict, list[str]]] = {
     "ideas_capture": (_capture,
         "Save a raw idea to the user's shared idea backlog, verbatim, instantly. Use whenever the user floats "
-        "an idea, a 'someday', a 'we should', or asks you to jot something down. Don't shape it in the same turn "
-        "unless asked.",
+        "an idea, a 'someday', a 'we should', something they're thinking about doing or want to bounce off you, "
+        "or asks you to jot something down. No keyword is needed. If unsure whether it's an idea worth keeping, "
+        "ask 'Want me to add this to your ideas backlog?' Capture first, then discuss it as asked.",
         {"text": {"type": "string", "description": "The user's words, verbatim."},
          "tags": {"type": "array", "items": {"type": "string"}}}, ["text"]),
     "ideas_list": (_list, "List ideas in the backlog, optionally by stage.",

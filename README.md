@@ -100,15 +100,17 @@ declare them. The kanban dispatcher skips them; those agents claim their own tas
 
 Tested on Hermes 1.0.6; declares `requires_hermes: >=1.0.4`.
 
-Hermes doesn't yet offer a public plugin API for the kanban or the profile roster, so this plugin
-uses Hermes's internal Python modules for three things: creating kanban tasks on promotion,
-reading task status, and listing profiles with their descriptions. `hermes plugins validate`
-flags this ("private core imports"). Those modules can change in any Hermes release without
-notice, which could break promotion or status sync after an upgrade. Capture, notes, plans and
-the readiness check don't depend on them.
+The plugin talks to Hermes only through supported surfaces: the plugin API, and the `hermes`
+CLI for the kanban and profiles (`hermes kanban create|list --json`, `hermes kanban assignees
+--json`, `hermes profile describe`). It imports no Hermes internals, so an upgrade that
+reshuffles Hermes's own code doesn't break it, and `hermes plugins validate` passes clean.
 
-Planned for 0.2: move those calls to the `hermes kanban` and `hermes profile` CLI, which is a
-supported interface, and adopt a public plugin API if Hermes adds one.
+- Each CLI call starts a short-lived process, so the profile list is cached for 5 minutes and
+  task status for 5 seconds. A new profile shows up in routing within 5 minutes.
+- If `hermes` isn't on PATH (some container images), the plugin runs the CLI through Hermes's
+  own Python. Set `HERMES_IDEAS_HERMES_BIN` to point at a specific `hermes` instead.
+- If promotion fails part-way, promoting again finishes the job without duplicating tasks:
+  every task carries an idempotency key.
 
 ## Development
 

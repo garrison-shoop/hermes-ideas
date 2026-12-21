@@ -46,6 +46,23 @@ CREATE INDEX IF NOT EXISTS idx_items_idea ON items(idea_id);
 
 # ---------- location ----------
 
+_ROOT_MARKERS = ("config.yaml", ".env", "state.db")
+
+
+def hermes_root() -> Path:
+    """The Hermes root, worked out from ``HERMES_HOME`` without importing Hermes.
+
+    A profile runs with ``HERMES_HOME=<root>/profiles/<name>``; the root is two levels up,
+    when that directory really is a Hermes home (it holds config.yaml, .env or state.db)."""
+    env = os.environ.get("HERMES_HOME", "").strip()
+    home = Path(env).expanduser() if env else Path.home() / ".hermes"
+    if home.parent.name == "profiles":
+        root = home.parent.parent
+        if root.name == ".hermes" or any((root / m).exists() for m in _ROOT_MARKERS):
+            return root
+    return home
+
+
 def data_dir() -> Path:
     """``<hermes root>/plugin-data/hermes-ideas``: the root, not the active profile, so every
     profile reads and writes the same backlog (like the shared kanban.db)."""
@@ -53,12 +70,7 @@ def data_dir() -> Path:
     if override:
         p = Path(override)
     else:
-        try:
-            from hermes_constants import get_default_hermes_root
-            root = get_default_hermes_root()
-        except Exception:
-            root = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
-        p = Path(root) / "plugin-data" / PLUGIN_NAME
+        p = hermes_root() / "plugin-data" / PLUGIN_NAME
     p.mkdir(parents=True, exist_ok=True)
     return p
 
