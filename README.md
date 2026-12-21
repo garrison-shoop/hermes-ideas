@@ -11,6 +11,26 @@ becomes work until you click **Promote**, which puts it on the Hermes kanban.
 spark ─► exploring ─► shaped ─[you: promote]─► promoted ─► done        (park any time)
 ```
 
+![The Ideas tab: a board of ideas by stage, with owners, open questions and live progress](docs/screenshots/board.png)
+
+## A closer look
+
+**One idea, several profiles.** A project idea is split along purview lines: home automation,
+alerting and dev each own their piece, with dependencies between them, and a lead profile owns
+the overall outcome. Status updates live from the kanban.
+
+![Drawer for a project idea showing three work items owned by different profiles, with dependencies and live status](docs/screenshots/plan.png)
+
+**Agents ask, you answer.** When planning needs a decision only you can make, the agent records a
+question. It blocks promotion until you answer, right in the drawer.
+
+![Drawer for an idea in exploring, with a question from the agent waiting for an answer](docs/screenshots/question.png)
+
+**You decide what becomes work.** A quick idea is one work item. When its plan passes the
+readiness check, one click puts it on the kanban.
+
+![Drawer for a shaped quick idea whose plan passes the check, with a Promote to kanban button](docs/screenshots/promote.png)
+
 ## Why
 
 Hermes's kanban is great at *running* work. Ideas need somewhere to sit first: half-formed,
@@ -75,6 +95,20 @@ declare them. The kanban dispatcher skips them; those agents claim their own tas
 
 `<hermes root>/plugin-data/hermes-ideas/ideas.db` (SQLite, WAL) and `RULES.md`.
 `hermes ideas export` writes a markdown snapshot. No network calls, no telemetry.
+
+## Compatibility
+
+Tested on Hermes 1.0.6; declares `requires_hermes: >=1.0.4`.
+
+Hermes doesn't yet offer a public plugin API for the kanban or the profile roster, so this plugin
+uses Hermes's internal Python modules for three things: creating kanban tasks on promotion,
+reading task status, and listing profiles with their descriptions. `hermes plugins validate`
+flags this ("private core imports"). Those modules can change in any Hermes release without
+notice, which could break promotion or status sync after an upgrade. Capture, notes, plans and
+the readiness check don't depend on them.
+
+Planned for 0.2: move those calls to the `hermes kanban` and `hermes profile` CLI, which is a
+supported interface, and adopt a public plugin API if Hermes adds one.
 
 ## Development
 
