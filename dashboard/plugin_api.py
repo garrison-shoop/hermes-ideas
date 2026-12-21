@@ -1,4 +1,7 @@
-"""hermes-ideas dashboard API, mounted at /api/plugins/hermes-ideas/ behind the dashboard's auth."""
+"""hermes-ideas backend API, mounted at /api/plugins/hermes-ideas/ behind Hermes's auth.
+
+Serves both UIs: the desktop app / Webapp page (desktop/plugin.js, via ctx.rest) and the
+legacy web dashboard tab (dashboard/dist/index.js)."""
 from __future__ import annotations
 
 import sys
@@ -20,7 +23,7 @@ router = APIRouter()
 def _author(request: Request) -> str:
     session = getattr(request.state, "session", None)
     name = getattr(session, "username", None) or getattr(session, "user", None)
-    return f"{name} (dashboard)" if isinstance(name, str) and name else "user (dashboard)"
+    return name if isinstance(name, str) and name else "you"
 
 
 def _guard(fn, *a, **kw):
@@ -30,6 +33,8 @@ def _guard(fn, *a, **kw):
         raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except RuntimeError as e:  # the Hermes CLI failed (e.g. part-way through a promote)
+        raise HTTPException(502, str(e))
 
 
 def _decorate(i: dict, statuses: dict, names: Optional[set]) -> dict:
@@ -79,7 +84,7 @@ class NoteIn(BaseModel):
 
 @router.post("/ideas")
 def capture(body: CaptureIn, request: Request) -> dict:
-    i = _guard(store.capture, body.text, author=_author(request), tags=body.tags, source_profile="dashboard")
+    i = _guard(store.capture, body.text, author=_author(request), tags=body.tags, source_profile="you")
     return {"id": i["id"]}
 
 

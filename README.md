@@ -2,7 +2,7 @@
 
 A shared idea backlog for every [Hermes Agent](https://hermes-agent.nousresearch.com) profile.
 
-Dump fuzzy ideas from any chat or the **Ideas** tab. Your agents groom them, ask you what they
+Dump fuzzy ideas from any chat or the **Ideas** page in Hermes Desktop. Your agents groom them, ask you what they
 need to know, and break them into right-sized work: one task for simple ideas, a small graph
 of work items for bigger ones, each owned by the profile whose purview it falls in. Nothing
 becomes work until you click **Promote**, which puts it on the Hermes kanban.
@@ -11,7 +11,7 @@ becomes work until you click **Promote**, which puts it on the Hermes kanban.
 spark ─► exploring ─► shaped ─[you: promote]─► promoted ─► done        (park any time)
 ```
 
-![The Ideas tab: a board of ideas by stage, with owners, open questions and live progress](docs/screenshots/board.png)
+![The Ideas page in Hermes Desktop: a board of ideas by stage, with owners, open questions and live progress](docs/screenshots/desktop-board.png)
 
 ## A closer look
 
@@ -19,17 +19,17 @@ spark ─► exploring ─► shaped ─[you: promote]─► promoted ─► don
 alerting and dev each own their piece, with dependencies between them, and a lead profile owns
 the overall outcome. Status updates live from the kanban.
 
-![Drawer for a project idea showing three work items owned by different profiles, with dependencies and live status](docs/screenshots/plan.png)
+![Drawer for a project idea showing three work items owned by different profiles, with dependencies and live status](docs/screenshots/desktop-plan.png)
 
 **Agents ask, you answer.** When planning needs a decision only you can make, the agent records a
 question. It blocks promotion until you answer, right in the drawer.
 
-![Drawer for an idea in exploring, with a question from the agent waiting for an answer](docs/screenshots/question.png)
+![Drawer for an idea in exploring, with a question from the agent waiting for an answer](docs/screenshots/desktop-question.png)
 
 **You decide what becomes work.** A quick idea is one work item. When its plan passes the
 readiness check, one click puts it on the kanban.
 
-![Drawer for a shaped quick idea whose plan passes the check, with a Promote to kanban button](docs/screenshots/promote.png)
+![Drawer for a shaped quick idea whose plan passes the check, with a Promote to kanban button](docs/screenshots/desktop-promote.png)
 
 ## Why
 
@@ -64,15 +64,40 @@ Every install shares one backlog at the Hermes root. Profiles that only **do** t
 it: routing reads every profile's description, and promoted kanban tasks carry the full spec.
 Everything lives under the Hermes data folder, so it survives image upgrades.
 
-Then tell your general agent: **"set up my idea backlog"**. It asks a few questions (which
+### The Ideas page in Hermes Desktop
+
+The plugin ships a desktop page (`desktop/plugin.js`) next to its agent half. It appears in the
+sidebar as **Ideas**.
+
+- **Hermes on the same machine as the app:** the install above is enough. Turn it on in
+  **Hermes Market → Installed → Ideas** (desktop halves are off until you switch them on).
+- **Hermes on a server (Docker, a VPS) that the app connects to:** install the plugin on the
+  server as above, so its backend runs there. The app loads plugin pages from the computer it
+  runs on, so also put the page on that computer:
+
+  ```bash
+  mkdir -p ~/.hermes/desktop-plugins/hermes-ideas && curl -fsSL https://raw.githubusercontent.com/garrison-shoop/hermes-ideas/main/desktop/plugin.js -o ~/.hermes/desktop-plugins/hermes-ideas/plugin.js
+  ```
+
+  Then run **Reload desktop plugins** from ⌘K. The page talks to the plugin backend on whichever
+  Hermes the app is connected to.
+- **Browser:** `hermes webapp` serves the same desktop UI, page included.
+
+The old web dashboard (`hermes dashboard`, deprecated upstream) still gets an Ideas tab
+([screenshot](docs/screenshots/legacy-dashboard.png)).
+
+### Set up
+
+Tell your general agent: **"set up my idea backlog"**. It asks a few questions (which
 profile grooms, whether profile descriptions are accurate, external agents, push policy) and
 saves your `RULES.md`.
 
 ## Use
 
-- **Chat:** "idea: …" in any profile. "Shape the idea about X." "What's waiting on me?"
-- **Ideas tab:** capture box, board by stage, drawer with notes, inline answers to agent
-  questions, plan view with live kanban status per item, Promote button.
+- **Chat:** float an idea in any profile ("I'm thinking about…", "we should…"); no keyword needed. "Shape the idea about X." "What's waiting on me?"
+- **Ideas page:** capture box (`n` to focus), board by stage with drag and drop, drawer with
+  notes, inline answers to agent questions, plan view with live kanban status per item, and
+  the Promote button. ⌘K has **Ideas: Capture an idea** and **Ideas: Open backlog**.
 - **CLI:** `hermes ideas add|ls|show|note|check|promote|park|sync|roster|rules|export`
 
 Grooming on a schedule:
@@ -98,7 +123,7 @@ declare them. The kanban dispatcher skips them; those agents claim their own tas
 
 ## Compatibility
 
-Tested on Hermes 1.0.6; declares `requires_hermes: >=1.0.4`.
+Tested on Hermes 1.0.6 (desktop page on the 1.0.8 app); declares `requires_hermes: >=1.0.4`.
 
 The plugin talks to Hermes only through supported surfaces: the plugin API, and the `hermes`
 CLI for the kanban and profiles (`hermes kanban create|list --json`, `hermes kanban assignees
