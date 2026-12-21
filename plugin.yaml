@@ -1,0 +1,23 @@
+name: hermes-ideas
+label: Ideas
+version: 0.1.0
+description: >
+  A shared idea backlog for every Hermes profile. Capture fuzzy ideas from any chat, let your
+  agents groom them and break them into right-sized work owned by the right profiles, then
+  promote them onto the kanban with one click. Nothing becomes work until you say so.
+  Disclosure: stores ideas, notes and plans in SQLite under <hermes root>/plugin-data/hermes-ideas/
+  (shared by all profiles); creates kanban tasks only on explicit promotion; no network calls,
+  telemetry or credentials.
+author: hermes-ideas contributors
+requires_hermes: ">=1.0.4"
+provides_tools:
+  - ideas_capture
+  - ideas_list
+  - ideas_get
+  - ideas_update
+  - ideas_note
+  - ideas_plan
+  - ideas_check
+  - ideas_roster
+  - ideas_rules
+  - ideas_promote
