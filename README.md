@@ -30,11 +30,19 @@ so it isn't that place. This plugin is.
 ## Install
 
 ```bash
-hermes plugins install <git url of this repo> --enable
+hermes plugins install garrison-shoop/hermes-ideas --enable
 ```
 
-Enable it on each profile that should be able to capture or groom. Everything lives under the
-Hermes data folder, so it survives image upgrades.
+Hermes plugins are per profile, so install it in each profile you want to **talk to** about ideas
+(capture, grooming, planning):
+
+```bash
+hermes -p <profile> plugins install garrison-shoop/hermes-ideas --enable
+```
+
+Every install shares one backlog at the Hermes root. Profiles that only **do** the work don't need
+it: routing reads every profile's description, and promoted kanban tasks carry the full spec.
+Everything lives under the Hermes data folder, so it survives image upgrades.
 
 Then tell your general agent: **"set up my idea backlog"**. It asks a few questions (which
 profile grooms, whether profile descriptions are accurate, external agents, push policy) and
