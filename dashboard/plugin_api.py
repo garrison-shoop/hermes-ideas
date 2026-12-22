@@ -1,7 +1,7 @@
 """hermes-ideas backend API, mounted at /api/plugins/hermes-ideas/ behind Hermes's auth.
 
-Serves both UIs: the desktop app / Webapp page (desktop/plugin.js, via ctx.rest) and the
-legacy web dashboard tab (dashboard/dist/index.js)."""
+Serves the Ideas page in Hermes Desktop and the Webapp (desktop/plugin.js, via ctx.rest).
+Hermes requires plugin backends to live in a folder called dashboard/."""
 from __future__ import annotations
 
 import sys
@@ -31,39 +31,32 @@ def _guard(fn, *a, **kw):
         return fn(*a, **kw)
     except store.NotFound as e:
         raise HTTPException(404, str(e))
+    except store.Conflict as e:
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except RuntimeError as e:  # the Hermes CLI failed (e.g. part-way through a promote)
         raise HTTPException(502, str(e))
 
 
-def _decorate(i: dict, statuses: dict, names: Optional[set]) -> dict:
-    for it in i.get("items", []):
-        t = statuses.get(it["task_id"])
-        it["task_status"] = t["status"] if t else ""
-        it["task_error"] = (t or {}).get("last_failure_error") or ""
-    root = statuses.get(i["root_task"]) or {}
-    i["root_status"] = root.get("status", "")
-    i["root_result"] = root.get("result") or ""
-    i["open_questions"] = sum(1 for n in i.get("notes", []) if n["kind"] == "question" and not n["resolved"])
+def _decorate(i: dict, names: Optional[set]) -> dict:
+    i["open_questions"] = sum(1 for n in i["notes"] if n["kind"] == "question" and not n["resolved"])
     i["problems"] = kanban.check(i, assignees=names) if i["stage"] in ("exploring", "shaped") else []
+    i["attention"] = kanban.attention(i)
     return i
 
 
 @router.get("/state")
 def state() -> dict[str, Any]:
     kanban.sync()
-    ideas = [store.get(i["id"]) for i in store.list_ideas()]
-    task_ids = [i["root_task"] for i in ideas] + [it["task_id"] for i in ideas for it in i["items"]]
-    statuses = kanban.task_statuses(task_ids)
-    roster = kanban.roster()
-    names = {r["name"] for r in roster} or None
+    names = kanban.assignee_names()
     return {
-        "ideas": [_decorate(i, statuses, names) for i in ideas],
-        "roster": roster,
+        "ideas": [_decorate(store.get(i["id"]), names) for i in store.list_ideas()],
+        "roster": kanban.roster(),
         "settings": rules.settings(),
         "set_up": rules.is_set_up(),
         "stages": list(store.STAGES),
+        "sync_error": kanban.last_sync_error,
     }
 
 
@@ -74,6 +67,11 @@ class CaptureIn(BaseModel):
 
 class UpdateIn(BaseModel):
     fields: dict[str, Any]
+    expect: Optional[dict[str, Any]] = None  # the values the user was editing, to catch overlapping edits
+
+
+class PromoteIn(BaseModel):
+    plan_rev: Optional[int] = None  # the plan the user was looking at
 
 
 class NoteIn(BaseModel):
@@ -90,19 +88,19 @@ def capture(body: CaptureIn, request: Request) -> dict:
 
 @router.post("/ideas/{idea_id}/update")
 def update(idea_id: str, body: UpdateIn, request: Request) -> dict:
-    return {"id": _guard(store.update, idea_id, body.fields, author=_author(request))["id"]}
+    return {"id": _guard(kanban.update, idea_id, body.fields, author=_author(request), expect=body.expect)["id"]}
 
 
 @router.post("/ideas/{idea_id}/note")
 def note(idea_id: str, body: NoteIn, request: Request) -> dict:
     if body.resolve_question is not None:
-        i = _guard(store.resolve_question, idea_id, body.resolve_question, body.text, author=_author(request))
+        i = _guard(kanban.resolve_question, idea_id, body.resolve_question, body.text, author=_author(request))
     else:
-        i = _guard(store.add_note, idea_id, body.text, author=_author(request), kind=body.kind)
-    return {"id": i["id"]}
+        i = _guard(kanban.add_note, idea_id, body.text, author=_author(request), kind=body.kind)
+    return {"id": i["id"], **(i.get("delivery") or {})}
 
 
 @router.post("/ideas/{idea_id}/promote")
-def promote(idea_id: str, request: Request) -> dict:
-    i = _guard(kanban.promote, idea_id, author=_author(request))
+def promote(idea_id: str, body: PromoteIn, request: Request) -> dict:
+    i = _guard(kanban.promote, idea_id, author=_author(request), plan_rev=body.plan_rev)
     return {"id": i["id"], "root_task": i["root_task"]}

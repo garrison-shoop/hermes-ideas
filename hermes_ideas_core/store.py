@@ -10,7 +10,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 PLUGIN_NAME = "hermes-ideas"
 STAGES = ("spark", "exploring", "shaped", "promoted", "done", "parked")
@@ -77,6 +77,33 @@ def data_dir() -> Path:
 
 _local = threading.local()
 
+# Columns added after 0.3: (table, column, definition). Applied to existing databases on open.
+_ADDED = (
+    ("ideas", "plan_rev", "INTEGER NOT NULL DEFAULT 0"),   # goes up whenever the plan stops matching its tasks
+    ("ideas", "root_status", "TEXT NOT NULL DEFAULT ''"),  # last known kanban state, so reads need no CLI call
+    ("ideas", "root_note", "TEXT NOT NULL DEFAULT ''"),
+    ("ideas", "root_result", "TEXT NOT NULL DEFAULT ''"),
+    ("items", "task_status", "TEXT NOT NULL DEFAULT ''"),
+    ("items", "task_note", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    def missing() -> list:
+        have = {t: {r["name"] for r in c.execute(f"PRAGMA table_info({t})")} for t in ("ideas", "items")}
+        return [a for a in _ADDED if a[1] not in have[a[0]]]
+
+    if not missing():
+        return
+    c.execute("BEGIN IMMEDIATE")  # another profile may be opening the same database right now
+    try:
+        for table, col, ddl in missing():
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+
 
 def _conn() -> sqlite3.Connection:
     path = data_dir() / "ideas.db"
@@ -87,6 +114,7 @@ def _conn() -> sqlite3.Connection:
         c.execute("PRAGMA journal_mode=WAL")
         c.execute("PRAGMA foreign_keys=ON")
         c.executescript(_SCHEMA)
+        _migrate(c)
         _local.conn, _local.path = c, path
     return c
 
@@ -128,14 +156,22 @@ def _item(r: sqlite3.Row) -> dict:
 
 
 class NotFound(KeyError):
-    pass
+    def __str__(self) -> str:  # KeyError would show the message in quotes
+        return str(self.args[0]) if self.args else ""
+
+
+class Conflict(ValueError):
+    """The idea changed since the caller last read it."""
 
 
 def resolve_id(idea_id: str) -> str:
     c = _conn()
+    idea_id = str(idea_id or "").strip()
+    if not idea_id:
+        raise NotFound("no idea id given")
     if c.execute("SELECT 1 FROM ideas WHERE id = ?", (idea_id,)).fetchone():
         return idea_id
-    rows = c.execute("SELECT id FROM ideas WHERE id LIKE ?", (f"%{idea_id}%",)).fetchall()
+    rows = c.execute("SELECT id FROM ideas WHERE instr(id, ?) > 0", (idea_id,)).fetchall()
     if len(rows) == 1:
         return rows[0]["id"]
     raise NotFound(f"no single idea matches {idea_id!r}" + (f" ({len(rows)} match)" if rows else ""))
@@ -181,35 +217,53 @@ def get(idea_id: str, *, full: bool = True) -> dict:
     return idea
 
 
-def update(idea_id: str, fields: dict, *, author: str = "user") -> dict:
+def _clean_tags(v) -> list[str]:
+    return [t.strip() for t in (v if isinstance(v, list) else str(v or "").split(",")) if str(t).strip()]
+
+
+def update(idea_id: str, fields: dict, *, author: str = "user", expect: Optional[dict] = None,
+           checker: Optional[Callable[[dict], list]] = None) -> dict:
+    """Set fields. ``expect`` holds the values the caller last saw: if one has changed since,
+    nothing is written (Conflict). ``checker`` is the readiness check for moving to shaped."""
     idea_id = resolve_id(idea_id)
-    sets, args = [], []
+    new: dict = {}
     for k, v in fields.items():
         if k not in EDITABLE:
             raise ValueError(f"cannot set {k!r}; editable: {', '.join(EDITABLE)}")
+        if k == "tags":
+            v = _clean_tags(v)
+        else:
+            v = str(v if v is not None else "").strip()
+        if k == "title" and not v:
+            raise ValueError("title can't be empty")
         if k == "stage":
             if v not in STAGES:
                 raise ValueError(f"stage must be one of {STAGES}")
             if v == "promoted":
                 raise ValueError("use promote to move an idea to promoted")
-            if v == "shaped":
-                from .gate import check
-                problems = check(get(idea_id))
-                if problems:
-                    raise ValueError("not ready to be shaped: " + "; ".join(problems))
         if k == "size" and v not in SIZES:
             raise ValueError(f"size must be one of {SIZES[1:]}")
-        if k == "tags":
-            v = json.dumps([t.strip() for t in (v if isinstance(v, list) else str(v).split(",")) if t.strip()])
-        sets.append(f"{k} = ?")
-        args.append(v)
-    if not sets:
+        new[k] = v
+    if not new:
         return get(idea_id)
+    if new.get("stage") == "shaped":
+        if checker is None:
+            from .gate import check as checker
+        problems = checker({**get(idea_id), **new})
+        if problems:
+            raise ValueError("not ready to be shaped: " + "; ".join(problems))
     with tx() as c:
         cur = _row_to_idea(c.execute("SELECT * FROM ideas WHERE id = ?", (idea_id,)).fetchone())
-        if cur["stage"] in ("promoted", "done") and "stage" in fields and fields["stage"] not in ("parked",):
-            raise ValueError(f"idea is {cur['stage']}; its stage now follows the kanban")
-        c.execute(f"UPDATE ideas SET {', '.join(sets)}, updated = ? WHERE id = ?", (*args, time.time(), idea_id))
+        for k, seen in (expect or {}).items():
+            if k in EDITABLE and cur[k] != (_clean_tags(seen) if k == "tags" else seen):
+                raise Conflict(f"{k} was changed by someone else while you were editing")
+        if cur["stage"] in ("promoted", "done"):
+            locked = [k for k in ("stage", "size", "lead") if k in new and new[k] != cur[k]]
+            if locked:
+                raise ValueError(f"idea is {cur['stage']}; its {' and '.join(locked)} can't be changed. Park it first.")
+        vals = [json.dumps(v) if k == "tags" else v for k, v in new.items()]
+        c.execute(f"UPDATE ideas SET {', '.join(k + ' = ?' for k in new)}, updated = ? WHERE id = ?",
+                  (*vals, time.time(), idea_id))
     return get(idea_id)
 
 
@@ -246,9 +300,6 @@ def set_plan(idea_id: str, size: str, items: list[dict], *, lead: Optional[str] 
     idea_id = resolve_id(idea_id)
     if size not in ("quick", "project"):
         raise ValueError("size must be quick or project")
-    cur = get(idea_id, full=False)
-    if cur["stage"] in ("promoted", "done"):
-        raise ValueError(f"idea is {cur['stage']}; its plan is frozen")
     clean = []
     for n, it in enumerate(items, 1):
         unknown = set(it) - set(ITEM_FIELDS)
@@ -257,11 +308,16 @@ def set_plan(idea_id: str, size: str, items: list[dict], *, lead: Optional[str] 
         if not str(it.get("title", "")).strip():
             raise ValueError(f"item {n}: title is required")
         deps = it.get("depends") or []
-        if not isinstance(deps, list) or not all(isinstance(d, int) for d in deps):
+        if isinstance(deps, list):
+            deps = [int(d) if isinstance(d, str) and d.strip().isdigit() else d for d in deps]
+        if not isinstance(deps, list) or not all(isinstance(d, int) and not isinstance(d, bool) for d in deps):
             raise ValueError(f"item {n}: depends must be a list of item numbers")
         clean.append({k: (deps if k == "depends" else str(it.get(k, "") or "").strip()) for k in ITEM_FIELDS})
     now = time.time()
     with tx() as c:
+        stage = c.execute("SELECT stage FROM ideas WHERE id = ?", (idea_id,)).fetchone()["stage"]
+        if stage in ("promoted", "done"):
+            raise ValueError(f"idea is {stage}; its plan is frozen. Park it first to re-plan.")
         c.execute("DELETE FROM items WHERE idea_id = ?", (idea_id,))
         for n, it in enumerate(clean, 1):
             c.execute(
@@ -270,27 +326,73 @@ def set_plan(idea_id: str, size: str, items: list[dict], *, lead: Optional[str] 
                 (idea_id, n, it["title"], it["assignee"], it["spec"], it["done_when"], it["verify"], it["repo"],
                  json.dumps(it["depends"])),
             )
-        c.execute("UPDATE ideas SET size = ?, lead = COALESCE(?, lead), updated = ? WHERE id = ?",
+        c.execute("UPDATE ideas SET size = ?, lead = COALESCE(?, lead), plan_rev = plan_rev + 1, updated = ?, "
+                  # a new plan needs a fresh look before it can be promoted
+                  "stage = CASE stage WHEN 'shaped' THEN 'exploring' ELSE stage END WHERE id = ?",
                   (size, lead, now, idea_id))
         c.execute("INSERT INTO notes (idea_id, author, kind, body, created) VALUES (?,?,?,?,?)",
                   (idea_id, author, "note", f"Plan set: {size}, {len(clean)} item(s)", now))
     return get(idea_id)
 
 
-def mark_promoted(idea_id: str, root_task: str, item_tasks: dict[int, str], *, author: str) -> None:
-    now = time.time()
+# ---------- kanban links ----------
+
+def _note(c: sqlite3.Connection, idea_id: str, author: str, body: str, *, kind: str = "note") -> None:
+    c.execute("INSERT INTO notes (idea_id, author, kind, body, created) VALUES (?,?,?,?,?)",
+              (idea_id, author, kind, body, time.time()))
+
+
+def record_task(idea_id: str, plan_rev: int, ord_: int, task_id: str) -> None:
+    """Remember a task as soon as it exists, so a half-finished promotion can be cleaned up."""
     with tx() as c:
+        c.execute("UPDATE items SET task_id = ? WHERE idea_id = ? AND ord = ? "
+                  "AND (SELECT plan_rev FROM ideas WHERE id = ?) = ?", (task_id, idea_id, ord_, idea_id, plan_rev))
+
+
+def mark_promoted(idea_id: str, root_task: str, item_tasks: dict[int, str], *, author: str,
+                  plan_rev: Optional[int] = None) -> bool:
+    """False if the idea was re-planned or moved while its tasks were being created."""
+    with tx() as c:
+        cur = c.execute("SELECT stage, plan_rev FROM ideas WHERE id = ?", (idea_id,)).fetchone()
+        if plan_rev is not None and (cur["stage"] != "shaped" or cur["plan_rev"] != plan_rev):
+            return False
         for ord_, task in item_tasks.items():
             c.execute("UPDATE items SET task_id = ? WHERE idea_id = ? AND ord = ?", (task, idea_id, ord_))
         c.execute("UPDATE ideas SET stage = 'promoted', root_task = ?, updated = ? WHERE id = ?",
-                  (root_task, now, idea_id))
-        c.execute("INSERT INTO notes (idea_id, author, kind, body, created) VALUES (?,?,?,?,?)",
-                  (idea_id, author, "note", f"Promoted to the kanban (root task {root_task}).", now))
+                  (root_task, time.time(), idea_id))
+        _note(c, idea_id, author, f"Promoted to the kanban (root task {root_task}).")
+    return True
 
 
-def mark_done(idea_id: str, summary: str = "") -> None:
-    now = time.time()
+def save_status(idea: dict, root: tuple[str, str, str], items: dict[int, tuple[str, str]]) -> None:
+    """Store the last known kanban state, unless the idea was re-planned meanwhile."""
     with tx() as c:
-        c.execute("UPDATE ideas SET stage = 'done', updated = ? WHERE id = ? AND stage = 'promoted'", (now, idea_id))
-        c.execute("INSERT INTO notes (idea_id, author, kind, body, created) VALUES (?,?,?,?,?)",
-                  (idea_id, "hermes-ideas", "note", "All work done." + (f"\n\n{summary[:2000]}" if summary else ""), now))
+        n = c.execute("UPDATE ideas SET root_status = ?, root_note = ?, root_result = ? WHERE id = ? AND plan_rev = ?",
+                      (*root, idea["id"], idea["plan_rev"])).rowcount
+        if n:
+            for ord_, (status, note) in items.items():
+                c.execute("UPDATE items SET task_status = ?, task_note = ? WHERE idea_id = ? AND ord = ?",
+                          (status, note, idea["id"], ord_))
+
+
+def mark_done(idea_id: str, summary: str = "") -> bool:
+    with tx() as c:
+        n = c.execute("UPDATE ideas SET stage = 'done', updated = ? WHERE id = ? AND stage = 'promoted'",
+                      (time.time(), idea_id)).rowcount
+        if n:  # another profile's sync may have got here first
+            _note(c, idea_id, PLUGIN_NAME, "All work done." + (f"\n\n{summary[:2000]}" if summary else ""))
+    return bool(n)
+
+
+def unlink_tasks(idea_id: str, *, note: str, context: str = "", stage: Optional[str] = None,
+                 author: str = PLUGIN_NAME) -> dict:
+    """Detach an idea from its kanban tasks, so promoting it again creates new ones."""
+    with tx() as c:
+        c.execute("UPDATE items SET task_id = '', task_status = '', task_note = '' WHERE idea_id = ?", (idea_id,))
+        c.execute("UPDATE ideas SET root_task = '', root_status = '', root_note = '', root_result = '', "
+                  "plan_rev = plan_rev + 1, stage = COALESCE(?, stage), updated = ? WHERE id = ?",
+                  (stage, time.time(), idea_id))
+        _note(c, idea_id, author, note)
+        if context:
+            _note(c, idea_id, author, context, kind="context")
+    return get(idea_id)

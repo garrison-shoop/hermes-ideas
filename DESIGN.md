@@ -29,9 +29,9 @@ Shared across all profiles at the Hermes **root** (not per-profile):
 
 ### Tables
 
-- **ideas**: id, title, summary, stage, size, lead, tags, source_profile, raw, root_task, timestamps
+- **ideas**: id, title, summary, stage, size, lead, tags, source_profile, raw, plan_rev, root_task, last known root status, timestamps
 - **notes**: idea_id, author, kind (`note|context|question|answer`), body, resolved, created
-- **items**: idea_id, ord, title, assignee, spec, done_when, verify, repo, depends (ords), task_id
+- **items**: idea_id, ord, title, assignee, spec, done_when, verify, repo, depends (ords), task_id, last known task status
 
 ## Lifecycle
 
@@ -69,14 +69,16 @@ spark ─► exploring ─► shaped ─[human: promote]─► promoted ─► d
 
 - **Agent tools** (toolset `ideas`): capture, list, get, update, note, plan, check, roster, rules.
   No promote tool by default (`RULES.md` can allow chat promotion).
-- **CLI**: `hermes ideas add|ls|show|check|promote|park|sync|export|setup`
-- **Desktop tab**: board by stage, drawer with notes, plan editor view, live kanban status per item.
+- **CLI**: `hermes ideas add|ls|show|note|check|promote|park|sync|roster|rules|export`
+- **Ideas page** in Hermes Desktop and the Webapp (`desktop/plugin.js`): board by stage, drawer with
+  notes, plan and kanban status. Its backend is in `dashboard/` because that's where Hermes looks; the
+  tab for the deprecated web dashboard was removed in 0.4.
 
 ## External lanes
 
 Assignees that are not Hermes profiles (e.g. `claude`, `codex`) are declared in `RULES.md`.
 The kanban dispatcher skips non-profile assignees, so external agents claim those tasks
-themselves. Access for them is a separate, scoped concern (not v1).
+themselves. Giving them access isn't built yet; unclaimed tasks are flagged.
 
 ## Talking to Hermes (0.2)
 
@@ -96,3 +98,19 @@ with `<root>/profiles/<name>`, so the root is two levels up when it holds `confi
 `.env` or `state.db`. The CLI is found on PATH, else run as Hermes's console-script entry
 point from the current interpreter.
 
+## Plans and their tasks (0.4)
+
+`plan_rev` goes up when a plan is replaced or its tasks are detached, and is part of every
+idempotency key (`idea:<id>:r<rev>:<n>`). So retrying a half-finished promotion reuses its tasks,
+while a new plan can never be handed the old plan's tasks.
+
+- **Parking** archives unfinished tasks before changing the idea, and fails without changing it if one
+  can't be stopped. Order matters: archiving a task releases the ones waiting on it, so the outcome
+  task goes first, then items from last to first.
+- **Re-planning** a shaped idea moves it back to exploring. Promote takes the revision the user was
+  looking at, and refuses if it has been replaced since.
+- **Late notes** by the user, and agents' `context` notes, are added as comments to unfinished tasks.
+- **Status** is copied into the database by `sync()`, so showing the board reads only SQLite.
+  A task archived after it completed counts as done. One archived before that parks a quick idea. A
+  task that isn't on the current board is flagged and nothing else is assumed.
+- **Edits** send the value the user started from; if it has changed since, nothing is overwritten.

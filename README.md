@@ -42,6 +42,8 @@ so it isn't that place. This plugin is.
   the same signal Hermes's own decomposer uses. Ideas can span profiles.
 - **Right-sized.** `quick` ideas become one task. `project` ideas become 2–8 items with
   dependencies plus an outcome task for a lead profile that judges the result.
+- **Stuck work comes to you.** Blocked tasks and ones waiting for review are flagged on the board, with
+  the worker's reason. Notes you add after promoting are sent to the unfinished tasks.
 - **One human gate, deterministic.** A plain-code check (not a model) decides if a plan is
   promotable: summary, owners, done-when, verify commands for code, no open questions, no cycles.
 - **Your rules stay yours.** Defaults ship here; your policy lives in `RULES.md` in your data
@@ -49,12 +51,37 @@ so it isn't that place. This plugin is.
 
 ## Install
 
+There are two parts: the **plugin** runs wherever Hermes runs, and the **Ideas page** is loaded by
+the Hermes Desktop app from the computer the app is on. If both are the same computer, step 1 is all
+you install.
+
+**1. The plugin, on the machine (or in the container) that runs Hermes:**
+
 ```bash
 hermes plugins install garrison-shoop/hermes-ideas --enable
 ```
 
-Hermes plugins are per profile, so install it in each profile you want to **talk to** about ideas
-(capture, grooming, planning):
+For the Docker image, run it inside the container, for example
+`docker exec -it <container> hermes plugins install garrison-shoop/hermes-ideas --enable`. It installs
+into the Hermes data folder, so if that folder is a mounted volume it survives image upgrades.
+Restart the gateway (or the container) afterwards.
+
+**2. The page, only if Hermes Desktop connects to a Hermes on another machine:** on the computer
+with the app, run
+
+```bash
+mkdir -p ~/.hermes/desktop-plugins/hermes-ideas && curl -fsSL https://raw.githubusercontent.com/garrison-shoop/hermes-ideas/main/desktop/plugin.js -o ~/.hermes/desktop-plugins/hermes-ideas/plugin.js
+```
+
+then **Reload desktop plugins** from ⌘K. The page has no data of its own: it talks to the plugin on
+whichever Hermes the app is connected to.
+
+**3. Switch the page on:** Hermes Market → Installed → Ideas (called Capabilities → Plugins in older
+versions). It then appears in the sidebar. In a browser, `hermes webapp` serves the same page.
+
+### More profiles
+
+Hermes plugins are per profile, so install it in each profile you want to **talk to** about ideas:
 
 ```bash
 hermes -p <profile> plugins install garrison-shoop/hermes-ideas --enable
@@ -62,29 +89,11 @@ hermes -p <profile> plugins install garrison-shoop/hermes-ideas --enable
 
 Every install shares one backlog at the Hermes root. Profiles that only **do** the work don't need
 it: routing reads every profile's description, and promoted kanban tasks carry the full spec.
-Everything lives under the Hermes data folder, so it survives image upgrades.
 
-### The Ideas page in Hermes Desktop
+### Updating
 
-The plugin ships a desktop page (`desktop/plugin.js`) next to its agent half. It appears in the
-sidebar as **Ideas**.
-
-- **Hermes on the same machine as the app:** the install above is enough. Turn it on in
-  **Hermes Market → Installed → Ideas** (desktop halves are off until you switch them on).
-- **Hermes on a server (Docker, a VPS) that the app connects to:** install the plugin on the
-  server as above, so its backend runs there. The app loads plugin pages from the computer it
-  runs on, so also put the page on that computer:
-
-  ```bash
-  mkdir -p ~/.hermes/desktop-plugins/hermes-ideas && curl -fsSL https://raw.githubusercontent.com/garrison-shoop/hermes-ideas/main/desktop/plugin.js -o ~/.hermes/desktop-plugins/hermes-ideas/plugin.js
-  ```
-
-  Then run **Reload desktop plugins** from ⌘K. The page talks to the plugin backend on whichever
-  Hermes the app is connected to.
-- **Browser:** `hermes webapp` serves the same desktop UI, page included.
-
-The old web dashboard (`hermes dashboard`, deprecated upstream) still gets an Ideas tab
-([screenshot](docs/screenshots/legacy-dashboard.png)).
+Run `hermes plugins update hermes-ideas` where Hermes runs (once per profile that has it) and restart
+the gateway. If you did step 2, run its command again so the page matches.
 
 ### Set up
 
@@ -96,9 +105,12 @@ saves your `RULES.md`.
 
 - **Chat:** float an idea in any profile ("I'm thinking about…", "we should…"); no keyword needed. "Shape the idea about X." "What's waiting on me?"
 - **Ideas page:** capture box (`n` to focus), board by stage with drag and drop, drawer with
-  notes, inline answers to agent questions, plan view with live kanban status per item, and
-  the Promote button. ⌘K has **Ideas: Capture an idea** and **Ideas: Open backlog**.
-- **CLI:** `hermes ideas add|ls|show|note|check|promote|park|sync|roster|rules|export`
+  notes, inline answers to agent questions, plan view with kanban status per item, the Promote
+  button, and **Stop work and park**, which ends an idea's unfinished tasks. ⌘K has **Ideas: Capture an idea** and **Ideas: Open backlog**.
+- **CLI:** `hermes ideas add|ls|show|note|check|promote|park|sync|roster|rules|export`. `promote` asks you to
+  confirm in a terminal (with Docker, use `docker exec -it`).
+- **Changing your mind after promoting:** park the idea, re-plan it, promote again. That creates new
+  tasks; items that had already finished are noted so they aren't redone.
 
 Grooming on a schedule:
 
@@ -111,10 +123,22 @@ hermes -p <groomer> cron create "0 2 * * *" "Groom the idea backlog: read ideas_
 `ideas_capture`, `ideas_list`, `ideas_get`, `ideas_update`, `ideas_note`, `ideas_plan`,
 `ideas_check`, `ideas_roster`, `ideas_rules`, `ideas_promote` (off unless your rules allow it).
 
+## How firm is the gate?
+
+`ideas_promote` refuses unless `allow_chat_promote: true` is in your `RULES.md`, and agents can't turn
+that on with their tools. The CLI wants a person at a terminal. This stops an agent from promoting by
+mistake or by taking a shortcut. It isn't a security boundary: an agent with unrestricted shell or
+file access can edit the file or create kanban tasks directly.
+
+Settings in `RULES.md`: `groomer`, `default_lead` (used when a project plan names none), `lanes`,
+`allow_chat_promote`, and `max_review` (agents stop shaping when this many ideas await your go; 0 = no limit).
+
 ## External lanes
 
 Non-profile assignees (for example `claude` or `codex`) can own work items when your rules
-declare them. The kanban dispatcher skips them; those agents claim their own tasks.
+declare them. Hermes doesn't run them, and this plugin doesn't connect them to your kanban: the agent
+needs its own way to claim and complete tasks there. Until it does, the task is flagged as
+"waiting to be claimed" and the idea can't finish.
 
 ## Data
 
@@ -123,15 +147,16 @@ declare them. The kanban dispatcher skips them; those agents claim their own tas
 
 ## Compatibility
 
-Tested on Hermes 1.0.6 (desktop page on the 1.0.8 app); declares `requires_hermes: >=1.0.4`.
+Tested on Hermes 1.0.8, including the page in the Webapp. Declares `requires_hermes: >=1.0.4`; the
+commands and tool contract it uses were checked against the 1.0.4 source, but not run on it.
 
 The plugin talks to Hermes only through supported surfaces: the plugin API, and the `hermes`
-CLI for the kanban and profiles (`hermes kanban create|list --json`, `hermes kanban assignees
---json`, `hermes profile describe`). It imports no Hermes internals, so an upgrade that
+CLI for the kanban and profiles (`hermes kanban create|list|show|comment|archive|assignees`,
+`hermes profile describe`). It imports no Hermes internals, so an upgrade that
 reshuffles Hermes's own code doesn't break it, and `hermes plugins validate` passes clean.
 
-- Each CLI call starts a short-lived process, so the profile list is cached for 5 minutes and
-  task status for 5 seconds. A new profile shows up in routing within 5 minutes.
+- Each CLI call starts a short-lived process, so task status is read at most every 30 seconds, and
+  only while something is on the kanban. The profile list is cached for 5 minutes.
 - If `hermes` isn't on PATH (some container images), the plugin runs the CLI through Hermes's
   own Python. Set `HERMES_IDEAS_HERMES_BIN` to point at a specific `hermes` instead.
 - If promotion fails part-way, promoting again finishes the job without duplicating tasks:
@@ -140,7 +165,10 @@ reshuffles Hermes's own code doesn't break it, and `hermes plugins validate` pas
 ## Development
 
 ```bash
-python3 tests/test_core.py
+python3 tests/test_core.py && python3 tests/test_kanban.py
 ```
+
+`tests/test_hermes.py` runs the tools, API and kanban inside a real Hermes (throwaway home, about a minute);
+its header says how to start it.
 
 See [DESIGN.md](DESIGN.md).
