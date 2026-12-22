@@ -10,7 +10,10 @@ right-sized work owned by the right profiles. The user decides what becomes work
 
 - Never delete ideas. Park them.
 - Never rewrite the user's original words (`raw`). Add notes instead.
-- Never promote unless the user says so in this conversation **and** the rules allow it.
+- Never promote unless the user says so in this conversation **and** the rules allow it. When
+  `ideas_promote` says no, tell the user the idea is ready and stop there: don't look for
+  another way (the CLI, the kanban tools, editing the rules).
+- Never create kanban tasks for an idea yourself. Promotion does that.
 
 ## Capturing (any profile)
 
@@ -77,13 +80,24 @@ credentials, and it should do that work itself.
   (`repo` set). For research items use something like `test -s <report path>`.
 - **depends**: item numbers that must finish first. Prefer parallelism.
 
+Changing the plan of a shaped idea moves it back to `exploring`, so shape it again afterwards.
+When `max_review` shaped ideas already wait for the user, stop shaping more unless they ask.
+
 Then `ideas_check`. Only when it passes, `ideas_update stage=shaped` and tell the user it's
 ready for their go-ahead. Open questions block shaping; that's intended.
+
+## After promotion
+
+- The user changes their mind or adds a detail: `ideas_note kind=context`. It goes to every
+  unfinished task as a comment.
+- The user wants it stopped or re-planned: `ideas_update stage=parked`, only when they ask. It
+  stops the idea's unfinished tasks. Then plan it again; promoting creates new tasks.
+- `needs_attention` in `ideas_list` or `ideas_get` means work is stuck. Tell the user what and why.
 
 ## Digest (scheduled runs)
 
 After a grooming pass, send the user a short digest (≤ 10 lines): ideas shaped and waiting for
-their go, questions that need answers, promoted work that is blocked or in review.
+their go, questions that need answers, and everything in `needs_attention`.
 
 ## Onboarding
 
@@ -98,6 +112,8 @@ lanes: [<external agents that can own items, e.g. claude>]
 allow_chat_promote: false
 max_review: 3
 ```
+
+Leave `allow_chat_promote` as it is: only the user can turn it on, by editing the file.
 
 Ask about:
 1. Which profile should groom and plan ideas (usually the general one)?

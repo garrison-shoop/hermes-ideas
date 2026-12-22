@@ -3,8 +3,8 @@
  *
  * The desktop half of the hermes-ideas package. Plain ESM, loaded uncompiled: UI is jsx()
  * calls, and only @hermes/plugin-sdk, react and react/jsx-runtime resolve. All data goes through
- * the plugin's own backend (dashboard/plugin_api.py) via ctx.rest, so the web dashboard tab and
- * this page always show the same backlog.
+ * the plugin's own backend (dashboard/plugin_api.py) via ctx.rest, on whichever Hermes the app is
+ * connected to.
  */
 import { Button, host, PALETTE_AREA, ROUTES_AREA, SIDEBAR_NAV_AREA, useQuery, useQueryClient } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
@@ -42,7 +42,13 @@ function ago(t) {
 
 function errText(e) {
   const d = e && (e.detail || (e.body && e.body.detail))
-  return d || (e && e.message) || String(e)
+  if (typeof d === 'string') return d
+  const m = (e && e.message) || String(e)
+  try { // the app reports a failed call as `409: {"detail":"…"}`
+    const detail = JSON.parse(m.slice(m.indexOf('{'))).detail
+    if (typeof detail === 'string') return detail
+  } catch { /* not JSON */ }
+  return m
 }
 
 const toast = (message, kind = 'info') => host.notify({ kind, message })
@@ -129,9 +135,50 @@ const CSS = `
 .hid-note-body{white-space:pre-wrap;margin-top:2px}
 .hid-note-context .hid-note-body{border-left:2px solid var(--ui-blue);padding-left:8px}
 .hid-ta{min-height:54px;resize:vertical}
+.hid-alert{color:var(--ui-red);font-weight:600}
+.hid-box-alert{border-color:var(--ui-red)}
+.hid-card.hid-stuck{border-left-color:var(--ui-red)}
+.hid-link{cursor:pointer;text-decoration:underline dotted}
+.hid-st-triage,.hid-st-missing{background:var(--ui-red)}.hid-st-unclaimed{background:var(--ui-yellow)}
 `
 
+const STATUS_TEXT = {
+  blocked: 'blocked', review: 'needs your review', triage: 'back in triage',
+  missing: 'not found on the kanban', unclaimed: 'waiting to be claimed', archived: 'archived'
+}
+
 // ---------- components ----------
+
+/**
+ * A text field that saves on blur, only when you changed it. While you aren't editing it follows
+ * the server, and it sends the value you started from, so an agent's newer edit is never
+ * overwritten by accident: you're told, your text stays, and leaving the field again saves it.
+ */
+function EditField({ tag, value, field, save, ...props }) {
+  const [draft, setDraft] = useState(null) // null: not editing
+  const base = useRef(value)
+  const el = useRef(null)
+  const shown = draft === null ? value : draft
+  useEffect(() => { if (tag === 'textarea') autoSize(el.current) }, [shown])
+  return jsx(tag, {
+    ...props, ref: el, value: shown,
+    onFocus: () => { if (draft === null) base.current = value },
+    onChange: e => setDraft(e.target.value),
+    onBlur: () => {
+      if (draft === null) return
+      if (draft === base.current) { setDraft(null); return }
+      const sent = draft
+      save({ [field]: sent }, { [field]: base.current }).then(latest => {
+        if (latest === undefined) setDraft(d => (d === sent ? null : d)) // saved
+        else base.current = latest[field] // changed elsewhere: next blur is a deliberate overwrite
+      })
+    },
+    onKeyDown: e => {
+      if (e.key === 'Enter') { e.preventDefault(); e.target.blur() }
+      if (e.key === 'Escape') setDraft(null)
+    }
+  })
+}
 
 function Dot({ status }) {
   return jsx('span', { className: 'hid-dot hid-st-' + (status || 'none'), title: status || 'not started' })
@@ -142,7 +189,7 @@ function Card({ i, selected, onOpen, onDragStart }) {
   const items = i.items || []
   const done = items.filter(it => it.task_status === 'done').length
   return jsxs('div', {
-    className: 'hid-card hid-b-' + i.stage + (selected ? ' hid-sel' : ''),
+    className: 'hid-card hid-b-' + i.stage + (i.attention.length ? ' hid-stuck' : '') + (selected ? ' hid-sel' : ''),
     draggable: i.stage !== 'promoted' && i.stage !== 'done',
     onDragStart: e => onDragStart(e, i.id),
     onClick: () => onOpen(i.id),
@@ -156,6 +203,12 @@ function Card({ i, selected, onOpen, onDragStart }) {
         children: [
           i.size ? jsx('span', { className: 'hid-chip', children: i.size }) : null,
           ...owners(i).map(o => jsx('span', { className: 'hid-chip', children: '@' + o }, o)),
+          i.attention.length
+            ? jsx('span', {
+                className: 'hid-alert',
+                children: '⚠ ' + (STATUS_TEXT[i.attention[0].status] || i.attention[0].status) + (i.attention.length > 1 ? ' +' + (i.attention.length - 1) : '')
+              })
+            : null,
           i.open_questions ? jsx('span', { className: 'hid-q', children: '? ' + i.open_questions }) : null,
           i.stage === 'shaped'
             ? i.problems.length
@@ -201,26 +254,54 @@ function Question({ n, ideaId, refresh }) {
   })
 }
 
-function Drawer({ i, onClose, refresh }) {
+function Drawer({ i, onClose, refresh, getState }) {
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
-  const save = fields =>
-    api('/ideas/' + enc(i.id) + '/update', { fields }).then(refresh).catch(e => toast(errText(e), 'error'))
+  const [confirmPark, setConfirmPark] = useState(false)
+  // Resolves to undefined when saved, or to the idea as it is now when it wasn't.
+  const save = (fields, expect) =>
+    api('/ideas/' + enc(i.id) + '/update', { fields, expect })
+      .then(() => refresh())
+      .then(() => undefined)
+      .catch(e => {
+        const m = errText(e)
+        toast(/while you were editing/.test(m) ? m + '. Your text is still in the box: click in and out of it to save yours instead.' : m, 'error')
+        return refresh().then(() => {
+          const now = ((getState() || {}).ideas || []).find(x => x.id === i.id) || i
+          return { ...now, tags: (now.tags || []).join(', ') }
+        })
+      })
   const frozen = i.stage === 'promoted' || i.stage === 'done'
   const openQ = i.notes.filter(n => n.kind === 'question' && !n.resolved)
   const history = i.notes.filter(n => !(n.kind === 'question' && !n.resolved))
   const promote = () => {
     setBusy(true)
-    api('/ideas/' + enc(i.id) + '/promote', {})
+    api('/ideas/' + enc(i.id) + '/promote', { plan_rev: i.plan_rev })
       .then(() => refresh())
       .then(() => toast('Promoted to the kanban', 'success'))
+      .catch(e => { toast(errText(e), 'error'); return refresh() })
+      .finally(() => setBusy(false))
+  }
+  const park = () => {
+    setBusy(true)
+    api('/ideas/' + enc(i.id) + '/update', { fields: { stage: 'parked' } })
+      .then(() => refresh())
+      .then(() => toast('Parked', 'success'))
+      .catch(e => toast(errText(e), 'error'))
+      .finally(() => { setBusy(false); setConfirmPark(false) })
+  }
+  const addNote = () => {
+    setBusy(true)
+    api('/ideas/' + enc(i.id) + '/note', { text: note })
+      .then(r => {
+        setNote('')
+        if (r.failed) toast('Saved, but ' + r.failed + ' kanban task(s) could not be told', 'error')
+        else if (r.delivered) toast('Saved and sent to ' + r.delivered + ' kanban task' + (r.delivered > 1 ? 's' : ''), 'success')
+        return refresh()
+      })
       .catch(e => toast(errText(e), 'error'))
       .finally(() => setBusy(false))
   }
-  const addNote = () =>
-    api('/ideas/' + enc(i.id) + '/note', { text: note })
-      .then(() => { setNote(''); refresh() })
-      .catch(e => toast(errText(e), 'error'))
 
   return jsxs('aside', {
     className: 'hid-drawer',
@@ -235,15 +316,11 @@ function Drawer({ i, onClose, refresh }) {
           jsx('span', { className: 'hid-age', children: 'captured ' + ago(i.created) + ' ago' })
         ]
       }),
-      jsx('textarea', {
-        className: 'hid-title', defaultValue: i.title, rows: 1, ref: autoSize, onInput: e => autoSize(e.target),
-        onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur() } },
-        onBlur: e => e.target.value !== i.title && save({ title: e.target.value })
-      }, 't' + i.id),
-      jsx('input', {
-        className: 'hid-summary', defaultValue: i.summary, placeholder: 'One line on what this is and why it matters…',
-        onBlur: e => e.target.value !== i.summary && save({ summary: e.target.value })
-      }, 's' + i.id),
+      jsx(EditField, { tag: 'textarea', className: 'hid-title', rows: 1, value: i.title, field: 'title', save }),
+      jsx(EditField, {
+        tag: 'input', className: 'hid-summary', value: i.summary, field: 'summary', save,
+        placeholder: 'One line on what this is and why it matters…'
+      }),
       jsxs('div', {
         className: 'hid-fields',
         children: [
@@ -254,14 +331,29 @@ function Drawer({ i, onClose, refresh }) {
             })]
           }),
           jsxs('label', {
-            children: ['Tags', jsx('input', {
-              className: 'hid-input', defaultValue: (i.tags || []).join(', '),
-              onBlur: e => e.target.value !== (i.tags || []).join(', ') && save({ tags: e.target.value })
-            }, 'g' + i.id)]
+            children: ['Tags', jsx(EditField, { tag: 'input', className: 'hid-input', value: (i.tags || []).join(', '), field: 'tags', save })]
           })
         ]
       }),
       i.raw.trim() !== i.title.trim() ? jsx('div', { className: 'hid-raw', children: i.raw }) : null,
+
+      i.attention.length
+        ? jsxs('section', {
+            className: 'hid-box hid-box-alert',
+            children: [
+              jsx('div', { className: 'hid-h4', children: 'Needs attention (' + i.attention.length + ')' }),
+              ...i.attention.map((a, n) => jsxs('div', {
+                style: { marginBottom: 6 },
+                children: [
+                  jsx('b', { children: a.title }), ' ',
+                  jsx('span', { className: 'hid-alert', children: STATUS_TEXT[a.status] || a.status }),
+                  a.note ? jsx('div', { className: 'hid-spec', style: { whiteSpace: 'pre-wrap' }, children: a.note }) : null
+                ]
+              }, n)),
+              jsx('div', { className: 'hid-kv', children: 'Unblock or review tasks on the kanban. Notes you add below are sent to the unfinished tasks.' })
+            ]
+          })
+        : null,
 
       openQ.length
         ? jsxs('section', {
@@ -303,8 +395,7 @@ function Drawer({ i, onClose, refresh }) {
                     it.spec ? jsx('div', { className: 'hid-spec', children: it.spec }) : null,
                     jsx('div', { className: 'hid-kv', children: 'Done when: ' + it.done_when }),
                     it.verify ? jsxs('div', { className: 'hid-kv', children: ['Verify: ', jsx('code', { children: it.verify })] }) : null,
-                    it.repo ? jsxs('div', { className: 'hid-kv', children: ['Repo: ', jsx('code', { children: it.repo })] }) : null,
-                    it.task_error ? jsx('div', { className: 'hid-err', children: '⚠ ' + it.task_error }) : null
+                    it.repo ? jsxs('div', { className: 'hid-kv', children: ['Repo: ', jsx('code', { children: it.repo })] }) : null
                   ]
                 }, it.ord))
               })
@@ -355,19 +446,32 @@ function Drawer({ i, onClose, refresh }) {
           jsxs('div', {
             className: 'hid-row',
             children: [
-              jsx('textarea', { className: 'hid-input hid-ta', value: note, placeholder: 'Add a thought…', onChange: e => setNote(e.target.value) }),
-              jsx(Button, { size: 'sm', disabled: !note.trim(), onClick: addNote, children: 'Add' })
+              jsx('textarea', { className: 'hid-input hid-ta', value: note, placeholder: i.stage === 'promoted' ? 'Add a note. It’s also sent to the unfinished tasks…' : 'Add a thought…', onChange: e => setNote(e.target.value) }),
+              jsx(Button, { size: 'sm', disabled: busy || !note.trim(), onClick: addNote, children: 'Add' })
             ]
           })
         ]
-      })
+      }),
+
+      i.stage === 'promoted'
+        ? jsx('div', {
+            className: 'hid-row', style: { marginTop: 18, alignItems: 'center' },
+            children: confirmPark
+              ? [
+                  jsx('span', { className: 'hid-muted', children: 'Stop its unfinished kanban tasks and park it?' }, 'q'),
+                  jsx(Button, { size: 'sm', variant: 'destructive', disabled: busy, onClick: park, children: busy ? 'Stopping…' : 'Stop and park' }, 'y'),
+                  jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy, onClick: () => setConfirmPark(false), children: 'Keep going' }, 'n')
+                ]
+              : jsx('span', { className: 'hid-muted hid-link', onClick: () => setConfirmPark(true), children: 'Stop work and park this idea' })
+          })
+        : null
     ]
   })
 }
 
 function IdeasPage() {
   const qc = useQueryClient()
-  const q = useQuery({ queryKey: QK, queryFn: () => rest('/state'), refetchInterval: 10000 })
+  const q = useQuery({ queryKey: QK, queryFn: () => rest('/state'), refetchInterval: 15000 })
   const refresh = () => qc.refetchQueries({ queryKey: QK })
   const [sel, setSel] = useState(null)
   const [cap, setCap] = useState('')
@@ -418,6 +522,7 @@ function IdeasPage() {
   const current = st.ideas.find(i => i.id === sel)
   const waiting = by('shaped').filter(i => !i.problems.length).length
   const questions = st.ideas.reduce((n, i) => n + (i.open_questions || 0), 0)
+  const stuck = st.ideas.filter(i => i.attention.length)
   const stale = st.ideas
     .filter(i => ['spark', 'exploring', 'parked'].includes(i.stage) && Date.now() / 1000 - i.updated > 3 * 86400)
     .sort((a, b) => a.updated - b.updated)
@@ -476,6 +581,18 @@ function IdeasPage() {
             children: 'Not set up yet. Tell your general agent: “set up my idea backlog”. It will ask a few questions about your profiles and save your rules.'
           })
         : null,
+      st.sync_error
+        ? jsxs('div', { className: 'hid-banner', children: [jsx('b', { children: 'Kanban status may be out of date. ' }), st.sync_error] })
+        : null,
+      stuck.length
+        ? jsxs('div', {
+            className: 'hid-resurface',
+            children: [
+              jsx('span', { className: 'hid-alert', children: '⚠ Needs attention: ' }),
+              ...stuck.map((i, n) => jsxs(Fragment, { children: [n ? ' · ' : '', jsx('a', { onClick: () => setSel(i.id), children: i.title })] }, i.id))
+            ]
+          })
+        : null,
       stale.length
         ? jsxs('div', {
             className: 'hid-resurface',
@@ -519,7 +636,7 @@ function IdeasPage() {
             : null
         ]
       }),
-      current ? jsx(Drawer, { i: current, onClose: () => setSel(null), refresh }, current.id) : null
+      current ? jsx(Drawer, { i: current, onClose: () => setSel(null), refresh, getState: () => qc.getQueryData(QK) }, current.id) : null
     ]
   })
 }
